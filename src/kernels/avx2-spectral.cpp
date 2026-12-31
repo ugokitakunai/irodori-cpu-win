@@ -4,6 +4,7 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <cpuid.h>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -29,9 +30,24 @@ struct Lanes {
 };
 using Fft = spectral::Fft<Lanes>;
 
-// Blocks go through their products in groups across phases so that tiles stay full and bin weights are read once per
-// group; for c <= 192 (chunked blk.2/blk.3), 32 blocks halve bin-weight traffic while keeping scratch inside L2.
-inline int64_t group_blocks(int64_t c) { return c <= 192 ? 32 : 16; }
+bool small_l2() {
+    unsigned a, b, c, d;
+    for (unsigned i = 0; i < 32 && __get_cpuid_count(4, i, &a, &b, &c, &d); ++i) {
+        if (!(a & 31)) break;
+        if (((a >> 5) & 7) != 2 || (a & 31) == 2) continue;
+        const uint64_t bytes = (uint64_t(c) + 1) * ((b & 4095) + 1) * (((b >> 12) & 1023) + 1) * ((b >> 22) + 1);
+        return bytes <= 256 * 1024;
+    }
+    return false;
+}
+
+// On a 256 KiB L2, 32 blocks of 192 channels need 768 KiB just for the bin sums.
+// Keep the larger groups elsewhere to amortize the weight reads.
+int64_t group_blocks(int64_t c, const Packed & bin) {
+    static const bool small = small_l2();
+    if (small && bin.format == Format::Int8 && !offset_input(bin)) return c <= 96 ? 8 : 4;
+    return c <= 192 ? 32 : 16;
+}
 
 /** Blocks one after the other in a phase: its outputs s0 to s1, s0 a multiple of spectral::kStep. */
 struct Piece {
@@ -344,7 +360,7 @@ void spectral_unit(float * x, int64_t t, const ResidualUnit & u) {
         throw std::logic_error("a spectral residual unit's conv2 is not a linear layer back to its input");
     }
     const Blocks blocks{t, d};
-    const Groups groups(blocks, d, group_blocks(c));
+    const Groups groups(blocks, d, group_blocks(c, u.spectrum[0]));
     std::vector<float> halo(groups.pieces.size() * 2 * kReach * (size_t) c);
     for (size_t i = 0; i < groups.pieces.size(); i++) {
         const Piece & g = groups.pieces[i];
@@ -390,7 +406,7 @@ void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const floa
     using namespace spectral;
     const int64_t c = spectral_channels(bins), d = dilation;
     const Blocks blocks{t, d};
-    const Groups groups(blocks, d, group_blocks(c));
+    const Groups groups(blocks, d, group_blocks(c, bins[0]));
     parallel_for(groups.size(), [&](int64_t group) {
         const size_t first = groups.first[(size_t) group];
         const Piece * pieces = &groups.pieces[first];

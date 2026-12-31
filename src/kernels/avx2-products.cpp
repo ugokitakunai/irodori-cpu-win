@@ -171,6 +171,11 @@ void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin
         for (int64_t t = t_begin; t < t_end; t++) {
             if (offset_input(*p.w)) {
                 run_int8_tile_vnni(p, r_begin, r_end, t, zeros, zero_scale);
+            } else if (p.n_terms == 1 && r_end - r_begin == 1) {
+                // DiT modulation has one row. Do not multiply three rows of padding by the same panel.
+                const int64_t cols = std::min(kCols, p.w->out - t * kCols);
+                if (cols > 8) tap_int8<SignDot, 2, true, 1>(p, 0, r_begin, r_end, t, cols, zeros, zero_scale);
+                else tap_int8<SignDot, 1, true, 1>(p, 0, r_begin, r_end, t, cols, zeros, zero_scale);
             } else {
                 int8_tile<SignDot>(p, r_begin, r_end, t, zeros, zero_scale);
             }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <cstdio>
 #include <string>
@@ -22,9 +23,15 @@ struct Error {
     std::string message, param = "", code = "invalid_argument";
 };
 
+#ifdef _WIN32
+using Socket = std::uintptr_t;  // SOCKET is pointer-sized; keep Winsock headers out of the CLI.
+#else
+using Socket = int;
+#endif
+
 class Reply {
 public:
-    explicit Reply(int fd) : fd_(fd) {}
+    explicit Reply(Socket fd) : fd_(fd) {}
     bool disconnected() const;
     void send(int status, const std::string & body, const std::string & type = "application/json");
     void file(const std::string & type, const std::string & prefix, FILE * f, size_t n);
@@ -37,7 +44,7 @@ public:
 
 private:
     void begin(int status, const std::string & type, const std::string & framing);
-    int fd_;
+    Socket fd_;
     bool started_ = false, sse_ = false;
 };
 

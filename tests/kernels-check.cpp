@@ -285,6 +285,7 @@ int main() {
                 for (const Shape & s : {Shape{"linear", 1280, 200, 1, 1, 0, 37}, Shape{"linear", 70, 33, 1, 1, 0, 13},
                                         Shape{"linear", 96, 80, 1, 1, 0, 29}, Shape{"linear odd", 65, 33, 1, 1, 0, 11},
                                         Shape{"linear", 24, 24, 1, 1, 0, 29},
+                                        Shape{"linear single", 1280, 73, 1, 1, 0, 1},
                                         Shape{"conv k7 d3", 96, 64, 7, 3, 0, 50}, Shape{"conv k7 d9", 24, 24, 7, 9, 0, 61},
                                         Shape{"conv k7 out1", 96, 1, 7, 1, 0, 53}, Shape{"conv odd out1", 65, 1, 3, 1, 0, 19},
                                         Shape{"transposed s4", 96, 48, 8, 0, 4, 21}, Shape{"transposed s2", 48, 24, 4, 0, 2, 21}}) {
