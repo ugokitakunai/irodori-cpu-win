@@ -20,10 +20,9 @@ namespace {
  * from the bias, as the plain kernels add them. A term's tap runs over a chunk of rows before the next, so that its
  * panel stays in L1d.
  */
-template <class Dot, int C, bool FirstTap>
+template <class Dot, int C, bool FirstTap, int R = Dot::kRows>
 void tap_int8(const Product & p, int j, int64_t r_begin, int64_t r_end, int64_t t, int64_t cols, const void * zeros,
               const float * zero_scale) {
-    constexpr int R = Dot::kRows;
     const Packed & w = *p.w;
     const int64_t padded = blocks(w.in) * kBlock;
     const Term & term = p.terms[j];

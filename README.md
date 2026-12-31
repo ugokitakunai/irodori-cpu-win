@@ -46,6 +46,16 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 
 ARM の CPU では、それぞれの CPU の命令に合わせたカーネルで動きます。いちばん速いのは SME2 のある Apple M4 以降です。x86 で AVX-512 のない CPU でも、AVX2 があればそのためのカーネルで動きます。Zen 3 の2コアでは、v5-Small-MF が `int8` で1秒あたり約2秒分の音声を作りました。AVX2 もない CPU でも動きますが、10倍ほど遅くなります。ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
 
+**Windows 10 (1903以降) / 11 の x64** では、CMake と MinGW-w64 の GCC (UCRT 版、15.1で確認) を PATH に入れ、ソースのフォルダーで PowerShell からビルドします。更新するときは `update` の代わりに新しいソースでビルドし直します。
+
+```powershell
+cmake -S . -B build-win -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=g++
+cmake --build build-win --target irodori-cpu -j 4
+.\build-win\irodori-cpu.exe --version
+```
+
+以下の例の `irodori-cpu` は、Windows では `.\build-win\irodori-cpu.exe` に読み替えます。モデルの取得には `curl.exe` を使います。保存先は既定で `%LOCALAPPDATA%\speech.cpp\models` です。AVX-512 と AVX-VNNI がなくても、AVX2、FMA、F16C があれば自動で AVX2 版を使います。
+
 ## クイックスタート
 
 ```sh

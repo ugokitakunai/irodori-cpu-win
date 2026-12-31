@@ -4,19 +4,25 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <csignal>
 #include <cstdio>
-#include <cstring>
 #include <map>
+#include <stdexcept>
+#include <system_error>
+#include <thread>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
-#include <stdexcept>
-#include <system_error>
 #include <sys/socket.h>
-#include <thread>
 #include <unistd.h>
+#endif
 
 #include "error.h"
 #include "json.h"
@@ -32,6 +38,42 @@ constexpr int kSeconds = 30, kConnections = 64;
 constexpr size_t kBodies = 64 << 20;
 
 struct Closed {};
+
+#ifdef _WIN32
+struct Winsock {
+    Winsock() {
+        WSADATA data;
+        const int error = WSAStartup(MAKEWORD(2, 2), &data);
+        if (error) throw std::system_error(error, std::system_category(), "WSAStartup");
+    }
+    ~Winsock() { WSACleanup(); }
+};
+constexpr Socket kInvalid = INVALID_SOCKET;
+constexpr int kBindOption = SO_EXCLUSIVEADDRUSE;  // SO_REUSEADDR can take over a live listener on Windows.
+void close_socket(Socket fd) { closesocket(fd); }
+int socket_error() { return WSAGetLastError(); }
+constexpr int kInterrupted = WSAEINTR;
+#else
+constexpr Socket kInvalid = -1;
+constexpr int kBindOption = SO_REUSEADDR;
+void close_socket(Socket fd) { ::close(fd); }
+int socket_error() { return errno; }
+constexpr int kInterrupted = EINTR;
+#endif
+
+int readable(Socket fd, int ms) {
+    pollfd p{fd, POLLIN, 0};
+#ifdef _WIN32
+    return WSAPoll(&p, 1, ms);
+#else
+    return poll(&p, 1, ms);
+#endif
+}
+
+template<class T>
+int set_option(Socket fd, int level, int option, const T & value) {
+    return setsockopt(fd, level, option, reinterpret_cast<const char *>(&value), sizeof value);
+}
 
 std::atomic<size_t> g_bodies{0};
 
@@ -55,10 +97,11 @@ private:
     size_t n_ = 0;
 };
 
-void output(int fd, const std::string & bytes) {
+void output(Socket fd, const std::string & bytes) {
     for (size_t i = 0; i < bytes.size();) {
-        const ssize_t n = ::send(fd, bytes.data() + i, bytes.size() - i, 0);
-        if (n < 0 && errno == EINTR) continue;
+        const int count = (int) std::min<size_t>(bytes.size() - i, INT_MAX);
+        const auto n = ::send(fd, bytes.data() + i, count, 0);
+        if (n < 0 && socket_error() == kInterrupted) continue;
         if (n <= 0) throw Closed{};
         i += (size_t) n;
     }
@@ -165,20 +208,19 @@ size_t admit(const Config & config, const Request & r, Fields & fields, Reply & 
     return n;
 }
 
-Request read_request(int fd, std::string & buffer, const Config & config, Reply & reply, Held & held) {
+Request read_request(Socket fd, std::string & buffer, const Config & config, Reply & reply, Held & held) {
     using namespace std::chrono;
     const auto deadline = steady_clock::now() + seconds(kSeconds);
     const auto more = [&] {
-        pollfd p{fd, POLLIN, 0};
         char bytes[8192];
         for (;;) {
             const auto ms = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
             if (ms <= 0) throw Closed{};
-            const int events = poll(&p, 1, (int) ms);
-            if (events < 0 && errno == EINTR) continue;
+            const int events = readable(fd, (int) ms);
+            if (events < 0 && socket_error() == kInterrupted) continue;
             if (events <= 0) throw Closed{};
-            const ssize_t n = recv(fd, bytes, sizeof bytes, 0);
-            if (n < 0 && errno == EINTR) continue;
+            const auto n = recv(fd, bytes, sizeof bytes, 0);
+            if (n < 0 && socket_error() == kInterrupted) continue;
             if (n <= 0) throw Closed{};
             buffer.append(bytes, (size_t) n);
             return;
@@ -207,11 +249,14 @@ Request read_request(int fd, std::string & buffer, const Config & config, Reply 
     return request;
 }
 
-void connection(int fd, const Config & config, const Handler & handle) {
+void connection(Socket fd, const Config & config, const Handler & handle) {
+#ifdef _WIN32
+    const DWORD timeout = kSeconds * 1000;
+#else
     const timeval timeout{kSeconds, 0};
-    const int one = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout)) throw Closed{};
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#endif
+    if (set_option(fd, SOL_SOCKET, SO_SNDTIMEO, timeout)) throw Closed{};
+    set_option(fd, IPPROTO_TCP, TCP_NODELAY, 1);
     std::string buffer;
     for (;;) {
         Held held;
@@ -257,8 +302,18 @@ const char * reason(int status) {
 
 bool Reply::disconnected() const {
     char b;
+#ifdef _WIN32
+    // Winsock has no MSG_DONTWAIT. Nothing consumes incoming bytes during synthesis.
+    const int events = readable(fd_, 0);
+    if (events <= 0) return events < 0 && socket_error() != kInterrupted;
+    const int n = recv(fd_, &b, 1, MSG_PEEK);
+    if (n >= 0) return n == 0;
+    const int error = socket_error();
+    return error != WSAEWOULDBLOCK && error != kInterrupted;
+#else
     const ssize_t n = recv(fd_, &b, 1, MSG_PEEK | MSG_DONTWAIT);
     return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+#endif
 }
 
 void Reply::begin(int status, const std::string & type, const std::string & framing) {
@@ -315,39 +370,44 @@ void Reply::fail(const Error & e) {
 }
 
 void listen(const Config & config, const Handler & handle) {
+#ifdef _WIN32
+    Winsock winsock;
+#endif
     addrinfo hints{}, * addresses = nullptr;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_family = AF_UNSPEC;
     const int error = getaddrinfo(config.host.c_str(), std::to_string(config.port).c_str(), &hints, &addresses);
     if (error) throw std::runtime_error("cannot resolve --host: " + std::string(gai_strerror(error)));
-    int server = -1;
+    Socket server = kInvalid;
     for (auto * addr = addresses; addr; addr = addr->ai_next) {
         server = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
-        if (server < 0) continue;
-        const int one = 1;
-        setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (!bind(server, addr->ai_addr, addr->ai_addrlen) && !::listen(server, kConnections)) break;
-        ::close(server);
-        server = -1;
+        if (server == kInvalid) continue;
+        set_option(server, SOL_SOCKET, kBindOption, 1);
+        if (!::bind(server, addr->ai_addr, (socklen_t) addr->ai_addrlen) && !::listen(server, kConnections)) break;
+        close_socket(server);
+        server = kInvalid;
     }
     freeaddrinfo(addresses);
-    if (server < 0) throw std::runtime_error("cannot listen on " + config.host + ":" + std::to_string(config.port));
+    if (server == kInvalid) throw std::runtime_error("cannot listen on " + config.host + ":" + std::to_string(config.port));
     sockaddr_storage bound{};
     auto * address = reinterpret_cast<sockaddr *>(&bound);
     socklen_t size = sizeof bound;
     char port[32];
     if (getsockname(server, address, &size) || getnameinfo(address, size, nullptr, 0, port, sizeof port, NI_NUMERICSERV)) {
-        ::close(server);
+        close_socket(server);
         throw std::runtime_error("cannot read the bound port");
     }
+#ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
+#endif
     std::fprintf(stderr, "listening on %s:%s\n", config.host.c_str(), port);
     std::atomic<int> active{0};
     for (;;) {
-        const int fd = accept(server, nullptr, nullptr);
-        if (fd < 0) {
-            if (errno != EINTR) {
-                std::fprintf(stderr, "accept: %s\n", std::strerror(errno));
+        const Socket fd = accept(server, nullptr, nullptr);
+        if (fd == kInvalid) {
+            const int code = socket_error();
+            if (code != kInterrupted) {
+                std::fprintf(stderr, "accept: %s\n", std::system_category().message(code).c_str());
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             continue;
@@ -362,7 +422,7 @@ void listen(const Config & config, const Handler & handle) {
                     } catch (const std::exception & e) {
                         std::fprintf(stderr, "connection: %s\n", e.what());
                     }
-                    ::close(fd);
+                    close_socket(fd);
                     active--;
                 }).detach();
                 continue;
@@ -375,7 +435,7 @@ void listen(const Config & config, const Handler & handle) {
             busy.close = true;
             busy.fail({503, "Too many connections", "", "server_busy"});
         } catch (const Closed &) {}
-        ::close(fd);
+        close_socket(fd);
     }
 }
 

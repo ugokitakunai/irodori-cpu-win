@@ -4,6 +4,11 @@
 
 namespace irodori::avx512 {
 
+// MinGW emits duplicate TLS initializers for inline vectors shared with avx512-bf16.cpp.
+thread_local std::vector<uint32_t> t_ab_keys, t_ab_kt, t_ab_vt;
+thread_local std::vector<float> t_ab_s;
+thread_local std::vector<uint32_t> t_ab_e;
+
 struct Signed {
     static constexpr int rows = 4;
     static constexpr bool offset = false;

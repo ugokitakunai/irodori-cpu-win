@@ -2,6 +2,11 @@
 
 #include <cstdio>
 #include <exception>
+#include <stdexcept>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <string>
 
 #include "models.h"
@@ -21,7 +26,9 @@ const char * kUsage =
     "  pull NAME[:TYPE]...              fetches models or fast-24k and prints their paths\n"
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
     "                                   makes a voice file from recordings\n"
+#ifndef _WIN32
     "  update [--check]                 installs the latest release\n"
+#endif
     "  --version\n"
     "MODEL is a .gguf file or one of irodori-tts-v5-mf, irodori-tts-v5, irodori-tts-v5-pdd4 and irodori-tts-v5-pdd2,\n"
     "with :q8_0 (the default) or :f16.\n";
@@ -29,6 +36,10 @@ const char * kUsage =
 }  // namespace
 
 int main(int argc, char ** argv) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     const std::string command = argc > 1 ? argv[1] : "";
     if (command == "worker" || command == "say" || command == "serve" || command == "options") return irodori::serve(argc, argv);
     try {
@@ -38,11 +49,15 @@ int main(int argc, char ** argv) {
         }
         if (command == "pull") {
             if (argc < 3) throw std::runtime_error("usage: irodori-cpu pull NAME[:TYPE]...");
-            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).c_str());
+            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).u8string().c_str());
             return 0;
         }
         if (command == "voice") return irodori::voice(argc, argv);
+#ifdef _WIN32
+        if (command == "update") throw std::runtime_error("on Windows, rebuild from source to update");
+#else
         if (command == "update") return irodori::update(argc, argv);
+#endif
         std::fputs(kUsage, command.empty() || command == "--help" || command == "-h" ? stdout : stderr);
         return command.empty() || command == "--help" || command == "-h" ? 0 : 2;
     } catch (const std::exception & e) {

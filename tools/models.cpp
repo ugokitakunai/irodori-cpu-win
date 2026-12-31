@@ -6,14 +6,19 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <fstream>
 #include <stdexcept>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <system_error>
 #include <thread>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include "fast-decoder.h"
 #include "gguf-writer.h"
@@ -57,7 +62,11 @@ std::string info_name(const Gguf & model, const Synthesizer & synth) {
 namespace {
 
 fs::path environment(const char * name) {
+#ifdef _WIN32
+    const wchar_t * value = _wgetenv(fs::path(name).c_str());
+#else
     const char * value = std::getenv(name);
+#endif
     return value ? fs::path(value) : fs::path();
 }
 
@@ -88,6 +97,32 @@ fs::path path_of(const Choice & c) {
     return model_dir() / folder / c.file->sha256 / c.file->file;
 }
 
+#ifdef _WIN32
+// Exclusive sharing keeps the lock until close, even if the downloader crashes.
+class FileLock {
+public:
+    explicit FileLock(fs::path path) {
+        path += L".lock";
+        bool told = false;
+        for (;;) {
+            handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                  FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            if (handle_ != INVALID_HANDLE_VALUE) return;
+            const DWORD error = GetLastError();
+            if (error != ERROR_SHARING_VIOLATION) throw std::system_error(error, std::system_category(), "cannot lock " + path.string());
+            if (!told) std::fprintf(stderr, "waiting for another process holding %s\n", path.string().c_str());
+            told = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+    }
+    ~FileLock() { CloseHandle(handle_); }
+    FileLock(const FileLock &) = delete;
+    FileLock & operator=(const FileLock &) = delete;
+
+private:
+    HANDLE handle_;
+};
+#else
 // speech.cpp's lock beside the file, so that the two never fetch one file at once: flock() on FILE.lock, removed by its
 // holder, and taken again when another process removed the one it waited on.
 class FileLock {
@@ -125,6 +160,26 @@ private:
     int fd_ = -1;
 };
 
+#endif
+
+fs::path default_cache() {
+#ifdef _WIN32
+    const auto local = environment("LOCALAPPDATA");
+    if (local.is_absolute()) return local;
+    const auto profile = environment("USERPROFILE");
+    if (profile.is_absolute()) return profile / "AppData" / "Local";
+#endif
+    const auto home = environment("HOME");
+    if (home.empty()) return {};
+#if defined(__APPLE__)
+    return home / "Library" / "Caches";
+#else
+    // The XDG Base Directory specification ignores a value that is not an absolute path.
+    const fs::path xdg = environment("XDG_CACHE_HOME");
+    return xdg.is_absolute() ? xdg : home / ".cache";
+#endif
+}
+
 uint64_t size_or_zero(const fs::path & p) {
     std::error_code e;
     const uintmax_t size = fs::file_size(p, e);
@@ -151,15 +206,9 @@ fs::path model_dir() {
         if (!chosen.is_absolute()) throw std::runtime_error("SPEECH_MODEL_DIR is " + chosen.string() + ", not an absolute path");
         return chosen;
     }
-    const fs::path home = environment("HOME");
-    if (home.empty()) throw std::runtime_error("HOME is not set, so there is no cache folder; set SPEECH_MODEL_DIR to a folder for the models");
-#if defined(__APPLE__)
-    return home / "Library" / "Caches" / "speech.cpp" / "models";
-#else
-    // The XDG Base Directory specification ignores a value that is not an absolute path.
-    const fs::path xdg = environment("XDG_CACHE_HOME");
-    return (xdg.is_absolute() ? xdg : home / ".cache") / "speech.cpp" / "models";
-#endif
+    const auto cache = default_cache();
+    if (cache.empty()) throw std::runtime_error("no cache folder; set SPEECH_MODEL_DIR to a folder for the models");
+    return cache / "speech.cpp" / "models";
 }
 
 // The checkpoint stores each tensor uncompressed, with a ZIP header and padding between
@@ -170,7 +219,7 @@ fs::path fast_decoder_file(bool fetch) {
                          "07a777cadedefe89c69a542abf3299b9f90e98c0/weights.pth";
     // Local GGUF files can run without a cache directory, even with HOME unset.
     const auto chosen = environment("SPEECH_MODEL_DIR");
-    if (!fetch && (chosen.empty() ? environment("HOME").empty() : !chosen.is_absolute())) return {};
+    if (!fetch && (chosen.empty() ? default_cache().empty() : !chosen.is_absolute())) return {};
     const fs::path path = model_dir() / "Aratako--Semantic-DACVAE-Japanese-32dim-Fast-Decoder" / digest / "fast-24k.gguf";
     std::error_code error;
     if (fs::is_regular_file(path, error)) return path;
@@ -225,7 +274,7 @@ fs::path pull(const std::string & name) {
     if (size_or_zero(part) > file.size) fs::remove(part, e);
     const uint64_t offset = size_or_zero(part);
     std::fprintf(stderr, "fetching %s, %s (%.2f GB), from %s into %s\n", name.c_str(), file.file.c_str(), file.size / 1e9, url.c_str(),
-                 path.parent_path().c_str());
+                 path.parent_path().string().c_str());
     if (offset > 0) std::fprintf(stderr, "resuming at %s of %s\n", megabytes(offset).c_str(), megabytes(file.size).c_str());
     if (offset < file.size) {
         // The system's curl, so that its certificates and proxies apply and this program links no TLS library; it

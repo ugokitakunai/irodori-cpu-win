@@ -74,8 +74,11 @@ struct File {
 
 std::string write(const std::string & bytes) {
     const fs::path path = fs::temp_directory_path() / ("gguf-check-" + std::to_string(getpid()) + ".gguf");
-    std::ofstream(path, std::ios::binary) << bytes;
-    return path.string();
+    std::ofstream file(path, std::ios::binary);
+    file << bytes;
+    file.close();
+    if (!file) throw std::runtime_error("cannot write test data into " + path.u8string());
+    return path.u8string();
 }
 
 void refused(const std::string & what, const File & f) {

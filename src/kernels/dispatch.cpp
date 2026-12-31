@@ -211,7 +211,7 @@ Fit avx2_fit(const Precisions & p, std::string & note) {
         note = "the CPU lacks AVX2, FMA or F16C";
         return Fit::LacksSet;
     }
-    note = uses(p, Precision::Int8) ? "the CPU has AVX2, FMA and F16C, but not AVX-VNNI; int8 runs on vpmaddubsw"
+    note = uses(p, Precision::Int8) ? "the CPU has AVX2, FMA and F16C; int8 runs on vpmaddubsw"
                                     : "the CPU has AVX2, FMA and F16C";
     if (uses(p, Precision::BF16)) note += "; bf16 is multiplied in float32, no faster than f32";
     return Fit::Runs;

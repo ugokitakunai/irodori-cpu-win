@@ -8,9 +8,9 @@ namespace irodori::avx512 {
 
 // Keys: per block of 32 keys and pair of dimensions p, 32 words (key i's (d 2p, d 2p+1)), so that a query's pair
 // broadcast meets 16 keys a vdpbf16ps. Values: per pair of keys and dimension d, the word (v[2j][d], v[2j+1][d]).
-inline thread_local std::vector<uint32_t> t_ab_keys, t_ab_kt, t_ab_vt;
-inline thread_local std::vector<float> t_ab_s;
-inline thread_local std::vector<uint32_t> t_ab_e;
+extern thread_local std::vector<uint32_t> t_ab_keys, t_ab_kt, t_ab_vt;
+extern thread_local std::vector<float> t_ab_s;
+extern thread_local std::vector<uint32_t> t_ab_e;
 
 template <class Dot> inline __m512i bf16_words(const float * x, __m512 scale) {
     const __m512 lo = _mm512_mul_ps(_mm512_loadu_ps(x), scale), hi = _mm512_mul_ps(_mm512_loadu_ps(x + 16), scale);
